@@ -21,6 +21,14 @@ services:
         sync: false # Optional PEM Public Key from Clerk Dashboard for fast offline verification
       - key: CLERK_JWKS_URL
         sync: false # Optional JWKS URL from Clerk Dashboard
+      - key: NEXT_PUBLIC_CLERK_SIGN_IN_URL
+        value: /login
+      - key: NEXT_PUBLIC_CLERK_SIGN_UP_URL
+        value: /sign-up
+      - key: NEXT_PUBLIC_CLERK_SIGN_IN_FALLBACK_REDIRECT_URL
+        value: /dashboard
+      - key: NEXT_PUBLIC_CLERK_SIGN_UP_FALLBACK_REDIRECT_URL
+        value: /dashboard
 
       # ── AI / LLM keys (at least one recommended) ───────────
       - key: GEMINI_API_KEY
