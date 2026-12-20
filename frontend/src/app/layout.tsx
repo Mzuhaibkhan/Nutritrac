@@ -3,6 +3,7 @@ import { Suspense } from "react";
 import { ClerkProvider } from "@clerk/nextjs";
 import AuthProvider from "@/components/AuthProvider";
 import CookieBanner from "@/components/CookieBanner";
+import { CLERK_AUTH_ROUTES } from "@/lib/authPolicy";
 import "./globals.css";
 
 export const metadata: Metadata = {
@@ -21,7 +22,19 @@ export default function RootLayout({
   children,
 }: Readonly<{ children: React.ReactNode }>) {
   return (
-    <ClerkProvider publishableKey={process.env.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY}>
+    <ClerkProvider
+      publishableKey={process.env.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY}
+      signInUrl={process.env.NEXT_PUBLIC_CLERK_SIGN_IN_URL || CLERK_AUTH_ROUTES.signIn}
+      signUpUrl={process.env.NEXT_PUBLIC_CLERK_SIGN_UP_URL || CLERK_AUTH_ROUTES.signUp}
+      signInFallbackRedirectUrl={
+        process.env.NEXT_PUBLIC_CLERK_SIGN_IN_FALLBACK_REDIRECT_URL ||
+        CLERK_AUTH_ROUTES.defaultRedirect
+      }
+      signUpFallbackRedirectUrl={
+        process.env.NEXT_PUBLIC_CLERK_SIGN_UP_FALLBACK_REDIRECT_URL ||
+        CLERK_AUTH_ROUTES.defaultRedirect
+      }
+    >
       <html lang="en">
         <body>
           <Suspense
