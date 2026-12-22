@@ -1,8 +1,10 @@
 "use client";
-import { Suspense, useEffect, useState } from "react";
+import { Suspense, useEffect, useSyncExternalStore } from "react";
 import { SignIn, SignUp, useUser } from "@clerk/nextjs";
 import Link from "next/link";
 import { useSearchParams, useRouter, usePathname } from "next/navigation";
+import ForgotPasswordFlow from "@/components/ForgotPasswordFlow";
+import { CLERK_AUTH_ROUTES } from "@/lib/authPolicy";
 
 const clerkAppearance = {
   elements: {
@@ -88,23 +90,61 @@ const clerkAppearance = {
   },
 };
 
+function sanitizeRedirectTarget(rawRedirect: string | null): string {
+  if (rawRedirect && rawRedirect.startsWith("/") && !rawRedirect.startsWith("//")) {
+    return rawRedirect;
+  }
+  return CLERK_AUTH_ROUTES.defaultRedirect;
+}
+
+function buildLoginHref(targetPath: string, redirect: string): string {
+  if (redirect === CLERK_AUTH_ROUTES.defaultRedirect) {
+    return targetPath;
+  }
+  return `${targetPath}?redirect=${encodeURIComponent(redirect)}`;
+}
+
+const emptySubscribe = () => () => {};
+
 function LoginContent() {
   const searchParams = useSearchParams();
-  const redirect = searchParams.get("redirect") || "/dashboard";
+  const redirect = sanitizeRedirectTarget(searchParams.get("redirect"));
+  const modeParam = searchParams.get("mode");
   const { isSignedIn, isLoaded } = useUser();
   const router = useRouter();
   const pathname = usePathname();
-  const [mounted, setMounted] = useState(false);
+  const mounted = useSyncExternalStore(
+    emptySubscribe,
+    () => true,
+    () => false
+  );
 
-  useEffect(() => {
-    setMounted(true);
-  }, []);
+  const isForgotPasswordRoute =
+    pathname === CLERK_AUTH_ROUTES.forgotPassword ||
+    pathname.startsWith(`${CLERK_AUTH_ROUTES.forgotPassword}/`) ||
+    modeParam === "forgot-password";
+
+  const authView: "sign-in" | "forgot-password" = isForgotPasswordRoute
+    ? "forgot-password"
+    : "sign-in";
 
   useEffect(() => {
     if (isLoaded && isSignedIn) {
       router.replace(redirect);
     }
   }, [isLoaded, isSignedIn, redirect, router]);
+
+  const openForgotPassword = () => {
+    router.push(buildLoginHref(CLERK_AUTH_ROUTES.forgotPassword, redirect));
+  };
+
+  const returnToSignIn = () => {
+    router.push(buildLoginHref(CLERK_AUTH_ROUTES.signIn, redirect));
+  };
+
+  const openProtectChallenge = () => {
+    router.push(buildLoginHref(`${CLERK_AUTH_ROUTES.signIn}/protect-check`, redirect));
+  };
 
   if (isLoaded && isSignedIn) {
     return (
@@ -162,8 +202,8 @@ function LoginContent() {
   if (isSignUpOrChallenge) {
     return (
       <SignUp
-        path="/login"
-        signInUrl="/login"
+        path={CLERK_AUTH_ROUTES.signIn}
+        signInUrl={CLERK_AUTH_ROUTES.signIn}
         forceRedirectUrl={redirect}
         fallbackRedirectUrl={redirect}
         appearance={clerkAppearance}
@@ -171,14 +211,73 @@ function LoginContent() {
     );
   }
 
+  if (authView === "forgot-password") {
+    return (
+      <ForgotPasswordFlow
+        redirectUrl={redirect}
+        onBackToSignIn={returnToSignIn}
+        onProtectFallback={openProtectChallenge}
+      />
+    );
+  }
+
   return (
-    <SignIn
-      path="/login"
-      signUpUrl="/sign-up"
-      forceRedirectUrl={redirect}
-      fallbackRedirectUrl={redirect}
-      appearance={clerkAppearance}
-    />
+    <div
+      style={{
+        width: "100%",
+        maxWidth: "420px",
+        display: "flex",
+        flexDirection: "column",
+        alignItems: "center",
+        gap: "0.85rem",
+      }}
+    >
+      <SignIn
+        path={CLERK_AUTH_ROUTES.signIn}
+        signUpUrl={CLERK_AUTH_ROUTES.signUp}
+        forceRedirectUrl={redirect}
+        fallbackRedirectUrl={redirect}
+        appearance={clerkAppearance}
+      />
+      <div
+        style={{
+          width: "100%",
+          backgroundColor: "#ffffff",
+          border: "1px solid rgba(10, 10, 10, 0.08)",
+          borderRadius: "14px",
+          padding: "0.75rem 1rem",
+          display: "flex",
+          justifyContent: "space-between",
+          alignItems: "center",
+          gap: "0.75rem",
+        }}
+      >
+        <span
+          style={{
+            color: "var(--base-secondary-dark, #686560)",
+            fontSize: "0.825rem",
+          }}
+        >
+          Trouble signing in?
+        </span>
+        <button
+          type="button"
+          onClick={openForgotPassword}
+          style={{
+            background: "none",
+            border: "none",
+            color: "var(--base-300, #0a0a0a)",
+            fontSize: "0.825rem",
+            fontWeight: 600,
+            textDecoration: "underline",
+            cursor: "pointer",
+            padding: 0,
+          }}
+        >
+          Forgot your password?
+        </button>
+      </div>
+    </div>
   );
 }
 
