@@ -148,18 +148,7 @@ function LoginContent() {
 
   if (isLoaded && isSignedIn) {
     return (
-      <div
-        style={{
-          backgroundColor: "#ffffff",
-          border: "1px solid rgba(10, 10, 10, 0.08)",
-          borderRadius: "20px",
-          padding: "2.5rem 2rem",
-          boxShadow: "0 20px 40px rgba(0, 0, 0, 0.06)",
-          textAlign: "center",
-          maxWidth: 420,
-          width: "100%",
-        }}
-      >
+      <div className="auth-card" style={{ textAlign: "center", padding: "2.5rem 2rem" }}>
         <div
           style={{
             width: 32,
@@ -176,19 +165,10 @@ function LoginContent() {
         >
           ✓
         </div>
-        <h3
-          style={{
-            fontSize: "1.25rem",
-            fontWeight: 700,
-            color: "var(--base-300, #0a0a0a)",
-            marginBottom: "0.5rem",
-          }}
-        >
+        <h3 className="auth-heading" style={{ fontSize: "1.25rem", marginBottom: "0.5rem" }}>
           Successfully Signed In
         </h3>
-        <p style={{ color: "var(--base-secondary-dark, #686560)", fontSize: "0.875rem" }}>
-          Redirecting to dashboard...
-        </p>
+        <p className="auth-subtitle">Redirecting to dashboard...</p>
       </div>
     );
   }
@@ -239,40 +219,14 @@ function LoginContent() {
         fallbackRedirectUrl={redirect}
         appearance={clerkAppearance}
       />
-      <div
-        style={{
-          width: "100%",
-          backgroundColor: "#ffffff",
-          border: "1px solid rgba(10, 10, 10, 0.08)",
-          borderRadius: "14px",
-          padding: "0.75rem 1rem",
-          display: "flex",
-          justifyContent: "space-between",
-          alignItems: "center",
-          gap: "0.75rem",
-        }}
-      >
-        <span
-          style={{
-            color: "var(--base-secondary-dark, #686560)",
-            fontSize: "0.825rem",
-          }}
-        >
+      <div className="auth-trigger-bar">
+        <span className="auth-subtitle" style={{ fontSize: "0.825rem" }}>
           Trouble signing in?
         </span>
         <button
           type="button"
           onClick={openForgotPassword}
-          style={{
-            background: "none",
-            border: "none",
-            color: "var(--base-300, #0a0a0a)",
-            fontSize: "0.825rem",
-            fontWeight: 600,
-            textDecoration: "underline",
-            cursor: "pointer",
-            padding: 0,
-          }}
+          className="auth-secondary-btn"
         >
           Forgot your password?
         </button>
@@ -283,17 +237,7 @@ function LoginContent() {
 
 export default function LoginPage() {
   return (
-    <main
-      style={{
-        minHeight: "100vh",
-        display: "flex",
-        flexDirection: "column",
-        alignItems: "center",
-        justifyContent: "center",
-        backgroundColor: "var(--base-100)",
-        padding: "2rem",
-      }}
-    >
+    <main className="auth-shell">
       <div style={{ marginBottom: "2rem", textAlign: "center" }}>
         <Link
           href="/"
