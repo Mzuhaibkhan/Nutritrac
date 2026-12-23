@@ -32,6 +32,7 @@ interface ForgotPasswordFlowProps {
   redirectUrl: string;
   onBackToSignIn: () => void;
   onProtectFallback?: () => void;
+  onFinalizingChange?: (finalizing: boolean) => void;
 }
 
 const PROGRESS_STEPS = [
@@ -88,6 +89,7 @@ export default function ForgotPasswordFlow({
   redirectUrl,
   onBackToSignIn,
   onProtectFallback,
+  onFinalizingChange,
 }: ForgotPasswordFlowProps) {
   const { signIn, errors, fetchStatus } = useSignIn();
   const { isLoaded } = useUser();
@@ -200,6 +202,7 @@ export default function ForgotPasswordFlow({
   };
 
   const finalizeSession = async () => {
+    onFinalizingChange?.(true);
     setStage("complete");
     setStatusMessage("Password updated. Signing you into NutriTrack AI...");
     const { error } = await signIn.finalize({
@@ -213,6 +216,7 @@ export default function ForgotPasswordFlow({
       },
     });
     if (error) {
+      onFinalizingChange?.(false);
       setStage("new-password");
       setLocalError(formatClerkError(error));
     }
