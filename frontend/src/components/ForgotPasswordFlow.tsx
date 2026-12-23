@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useClerk, useSignIn, useUser } from "@clerk/nextjs";
 import { useRouter } from "next/navigation";
 import {
@@ -33,6 +33,12 @@ interface ForgotPasswordFlowProps {
   onBackToSignIn: () => void;
   onProtectFallback?: () => void;
 }
+
+const PROGRESS_STEPS = [
+  { id: 1, code: "01", label: "Email" },
+  { id: 2, code: "02", label: "Verify" },
+  { id: 3, code: "03", label: "Reset" },
+] as const;
 
 const MFA_PRIORITY: MfaStrategy[] = [
   "email_code",
@@ -72,49 +78,11 @@ function selectPreferredMfaFactor(
   return factors[0] ?? null;
 }
 
-const cardStyle: React.CSSProperties = {
-  backgroundColor: "#ffffff",
-  border: "1px solid rgba(10, 10, 10, 0.08)",
-  borderRadius: "20px",
-  boxShadow: "0 20px 40px rgba(0, 0, 0, 0.06)",
-  padding: "2rem",
-  maxWidth: "420px",
-  width: "100%",
-};
-
-const inputStyle: React.CSSProperties = {
-  width: "100%",
-  backgroundColor: "var(--base-100, #f9f4eb)",
-  border: "1px solid rgba(10, 10, 10, 0.12)",
-  color: "var(--base-300, #0a0a0a)",
-  borderRadius: "10px",
-  fontSize: "0.875rem",
-  padding: "0.65rem 0.85rem",
-  outline: "none",
-};
-
-const primaryButtonStyle: React.CSSProperties = {
-  width: "100%",
-  backgroundColor: "var(--accent-3, #ffdd94)",
-  color: "#0a0a0a",
-  fontWeight: 600,
-  fontSize: "0.9rem",
-  borderRadius: "12px",
-  border: "none",
-  padding: "0.75rem 1rem",
-  cursor: "pointer",
-};
-
-const secondaryButtonStyle: React.CSSProperties = {
-  background: "none",
-  border: "none",
-  color: "var(--base-300, #0a0a0a)",
-  fontSize: "0.825rem",
-  fontWeight: 600,
-  textDecoration: "underline",
-  cursor: "pointer",
-  padding: 0,
-};
+function getProgressStepIndex(stage: RecoveryStage): number {
+  if (stage === "request-email") return 1;
+  if (stage === "verify-code") return 2;
+  return 3;
+}
 
 export default function ForgotPasswordFlow({
   redirectUrl,
@@ -132,30 +100,73 @@ export default function ForgotPasswordFlow({
   const [code, setCode] = useState("");
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [signOutOfOtherSessions, setSignOutOfOtherSessions] = useState<boolean>(
     PASSWORD_RESET_POLICY.signOutOfOtherSessionsDefault
   );
   const [mfaCode, setMfaCode] = useState("");
   const [selectedMfa, setSelectedMfa] = useState<SecondFactor | null>(null);
+  const [resendSecondsLeft, setResendSecondsLeft] = useState(0);
+  const [oauthFallbackNotice, setOauthFallbackNotice] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
+  const emailInputRef = useRef<HTMLInputElement>(null);
+  const codeInputRef = useRef<HTMLInputElement>(null);
+  const passwordInputRef = useRef<HTMLInputElement>(null);
+  const mfaInputRef = useRef<HTMLInputElement>(null);
+  const headingRef = useRef<HTMLHeadingElement>(null);
+
   const isClerkReady = isLoaded && clerk.loaded;
   const isBusy = isSubmitting || fetchStatus === "fetching";
+  const currentStep = getProgressStepIndex(stage);
+  const passwordPolicy = validatePasswordPolicy(password, confirmPassword);
 
-  const activeError =
-    localError ||
-    (errors.fields.identifier
+  const clerkFieldError =
+    (stage === "request-email" && errors.fields.identifier
       ? formatClerkError(errors.fields.identifier)
       : null) ||
-    (errors.fields.code ? formatClerkError(errors.fields.code) : null) ||
-    (errors.fields.password ? formatClerkError(errors.fields.password) : null) ||
+    ((stage === "verify-code" || stage === "mfa-challenge") && errors.fields.code
+      ? formatClerkError(errors.fields.code)
+      : null) ||
+    (stage === "new-password" && errors.fields.password
+      ? formatClerkError(errors.fields.password)
+      : null) ||
     (errors.global?.[0] ? formatClerkError(errors.global[0]) : null);
+
+  const activeError = localError || clerkFieldError;
+  const errorBannerId = activeError ? "recovery-error-banner" : undefined;
+
+  useEffect(() => {
+    if (resendSecondsLeft <= 0) return;
+    const timerId = window.setInterval(() => {
+      setResendSecondsLeft((prev) => (prev <= 1 ? 0 : prev - 1));
+    }, 1000);
+    return () => window.clearInterval(timerId);
+  }, [resendSecondsLeft]);
+
+  useEffect(() => {
+    if (!isClerkReady) return;
+    const targetByStage: Partial<Record<RecoveryStage, HTMLElement | null>> = {
+      "request-email": emailInputRef.current,
+      "verify-code": codeInputRef.current,
+      "new-password": passwordInputRef.current,
+      "mfa-challenge": mfaInputRef.current,
+    };
+    const focusTarget = targetByStage[stage];
+    if (focusTarget) {
+      focusTarget.focus();
+    } else {
+      headingRef.current?.focus();
+    }
+  }, [stage, isClerkReady]);
 
   const clearFeedback = () => {
     setLocalError(null);
     setStatusMessage(null);
+    setOauthFallbackNotice(false);
   };
 
   const resetSignInAttempt = async () => {
@@ -169,6 +180,7 @@ export default function ForgotPasswordFlow({
 
   const handleBackToSignIn = async () => {
     clearFeedback();
+    setResendSecondsLeft(0);
     await resetSignInAttempt();
     onBackToSignIn();
   };
@@ -178,14 +190,18 @@ export default function ForgotPasswordFlow({
     setCode("");
     setPassword("");
     setConfirmPassword("");
+    setShowPassword(false);
+    setShowConfirmPassword(false);
     setMfaCode("");
     setSelectedMfa(null);
+    setResendSecondsLeft(0);
     await resetSignInAttempt();
     setStage("request-email");
   };
 
   const finalizeSession = async () => {
     setStage("complete");
+    setStatusMessage("Password updated. Signing you into NutriTrack AI...");
     const { error } = await signIn.finalize({
       navigate: ({ decorateUrl }) => {
         const destination = decorateUrl(redirectUrl);
@@ -230,6 +246,7 @@ export default function ForgotPasswordFlow({
       return;
     }
     if (status === "needs_new_password") {
+      setStatusMessage("Email identity verified. Choose your new password.");
       setStage("new-password");
       return;
     }
@@ -288,7 +305,7 @@ export default function ForgotPasswordFlow({
       );
       if (!resetFactor) {
         await resetSignInAttempt();
-        setLocalError(PASSWORD_RESET_MESSAGES.oauthOnlyFallback);
+        setOauthFallbackNotice(true);
         return;
       }
 
@@ -309,6 +326,7 @@ export default function ForgotPasswordFlow({
         return;
       }
 
+      setResendSecondsLeft(PASSWORD_RESET_POLICY.resendCooldownSeconds);
       setStatusMessage(`Verification code sent to ${safeTarget}.`);
       setStage("verify-code");
     } finally {
@@ -346,7 +364,7 @@ export default function ForgotPasswordFlow({
 
   const handleResendCode = async () => {
     clearFeedback();
-    if (!isClerkReady) return;
+    if (!isClerkReady || resendSecondsLeft > 0) return;
 
     setIsSubmitting(true);
     try {
@@ -356,6 +374,7 @@ export default function ForgotPasswordFlow({
         return;
       }
       setCode("");
+      setResendSecondsLeft(PASSWORD_RESET_POLICY.resendCooldownSeconds);
       setStatusMessage(
         `A new verification code has been sent to ${maskedEmail || email.trim()}.`
       );
@@ -369,9 +388,10 @@ export default function ForgotPasswordFlow({
     clearFeedback();
     if (!isClerkReady) return;
 
-    const policy = validatePasswordPolicy(password, confirmPassword);
-    if (!policy.isValid) {
-      setLocalError(policy.errors[0] || "Check your new password and try again.");
+    if (!passwordPolicy.isValid) {
+      setLocalError(
+        passwordPolicy.errors[0] || "Check your new password and try again."
+      );
       return;
     }
 
@@ -443,79 +463,84 @@ export default function ForgotPasswordFlow({
 
   if (!isClerkReady) {
     return (
-      <div style={{ ...cardStyle, textAlign: "center" }}>
-        <p style={{ color: "var(--base-secondary-dark, #686560)", fontSize: "0.875rem" }}>
-          Loading password recovery...
-        </p>
+      <div className="auth-card" style={{ textAlign: "center" }}>
+        <p className="auth-kicker">▶ Account Recovery</p>
+        <p className="auth-subtitle">Loading password recovery...</p>
       </div>
     );
   }
 
   return (
-    <div style={cardStyle}>
+    <div className="auth-card">
+      <ol className="auth-steps" aria-label="Password reset steps">
+        {PROGRESS_STEPS.map((step) => {
+          const isComplete = stage === "complete" || currentStep > step.id;
+          const isActive = stage !== "complete" && currentStep === step.id;
+          return (
+            <li
+              key={step.id}
+              aria-current={isActive ? "step" : undefined}
+              className={`auth-step-pill ${
+                isActive ? "is-active" : isComplete ? "is-done" : ""
+              }`}
+            >
+              <span>{isComplete ? "✓" : step.code}</span>
+              <span>{step.label}</span>
+            </li>
+          );
+        })}
+      </ol>
+
       <div style={{ marginBottom: "1.25rem" }}>
-        <h2
-          style={{
-            color: "var(--base-300, #0a0a0a)",
-            fontFamily: "var(--font-heading, 'Host Grotesk', sans-serif)",
-            fontWeight: 700,
-            fontSize: "1.5rem",
-            letterSpacing: "-0.02em",
-            textTransform: "none",
-            lineHeight: 1.2,
-            marginBottom: "0.35rem",
-          }}
-        >
+        <p className="auth-kicker">▶ Account Recovery</p>
+        <h2 ref={headingRef} tabIndex={-1} className="auth-heading">
           {stage === "complete" ? "Password Updated" : "Reset Your Password"}
         </h2>
-        <p style={{ color: "var(--base-secondary-dark, #686560)", fontSize: "0.875rem" }}>
+        <p className="auth-subtitle">
           {stage === "request-email" &&
             "Enter your account email and we will send a verification code to confirm your identity."}
           {stage === "verify-code" &&
-            `Enter the ${PASSWORD_RESET_POLICY.otpLength}-digit verification code sent to ${
-              maskedEmail || email.trim()
-            }.`}
+            "Enter the 6-digit verification code from your inbox to unlock password reset."}
           {stage === "new-password" &&
-            `Create a new password (minimum ${PASSWORD_RESET_POLICY.minPasswordLength} characters).`}
+            `Create a new password with at least ${PASSWORD_RESET_POLICY.minPasswordLength} characters.`}
           {stage === "mfa-challenge" &&
             `Complete second-factor verification (${
               selectedMfa ? MFA_LABELS[selectedMfa.strategy] : "MFA"
             }).`}
           {stage === "protect-check" &&
             "Additional security verification is required to continue."}
-          {stage === "complete" && "Your password has been reset. Signing you in..."}
+          {stage === "complete" &&
+            "Your password has been updated. Redirecting you to your dashboard..."}
         </p>
       </div>
 
-      {statusMessage && !activeError && (
-        <div
-          style={{
-            backgroundColor: "rgba(168, 230, 207, 0.25)",
-            border: "1px solid rgba(10, 10, 10, 0.1)",
-            borderRadius: "10px",
-            padding: "0.65rem 0.85rem",
-            fontSize: "0.825rem",
-            color: "var(--base-300, #0a0a0a)",
-            marginBottom: "1rem",
-          }}
-        >
-          {statusMessage}
+      <div aria-live="polite">
+        {statusMessage && !activeError && !oauthFallbackNotice && (
+          <div className="auth-alert auth-alert-success">{statusMessage}</div>
+        )}
+      </div>
+
+      {oauthFallbackNotice && (
+        <div role="status" aria-live="polite" className="auth-alert auth-alert-info">
+          <p style={{ fontWeight: 600, marginBottom: "0.35rem" }}>
+            Password reset is not configured for this account
+          </p>
+          <p style={{ marginBottom: "0.75rem" }}>
+            {PASSWORD_RESET_MESSAGES.oauthOnlyFallback}
+          </p>
+          <button
+            type="button"
+            disabled={isBusy}
+            onClick={handleBackToSignIn}
+            className="auth-secondary-btn"
+          >
+            Continue with Google or Email Code on Sign In
+          </button>
         </div>
       )}
 
       {activeError && (
-        <div
-          role="alert"
-          style={{
-            backgroundColor: "rgba(242, 172, 172, 0.28)",
-            border: "1px solid rgba(180, 50, 50, 0.25)",
-            borderRadius: "10px",
-            padding: "0.65rem 0.85rem",
-            fontSize: "0.825rem",
-            color: "#6b1111",
-            marginBottom: "1rem",
-          }}
-        >
+        <div id="recovery-error-banner" role="alert" className="auth-alert auth-alert-error">
           {activeError}
         </div>
       )}
@@ -523,66 +548,76 @@ export default function ForgotPasswordFlow({
       {stage === "request-email" && (
         <form onSubmit={handleRequestEmailSubmit} style={{ display: "grid", gap: "1rem" }}>
           <div>
-            <label
-              htmlFor="recovery-email"
-              style={{
-                display: "block",
-                marginBottom: "0.35rem",
-                fontSize: "0.825rem",
-                fontWeight: 500,
-                color: "var(--base-300, #0a0a0a)",
-              }}
-            >
+            <label htmlFor="recovery-email" className="auth-label">
               Email address
             </label>
             <input
+              ref={emailInputRef}
               id="recovery-email"
               type="email"
               autoComplete="email"
               required
+              aria-invalid={Boolean(activeError)}
+              aria-describedby={errorBannerId}
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               placeholder="you@example.com"
-              style={inputStyle}
+              className="auth-input"
             />
           </div>
 
-          <button type="submit" disabled={isBusy} style={primaryButtonStyle}>
-            {isBusy ? "Sending verification code..." : "Send Verification Email"}
+          <button type="submit" disabled={isBusy} className="auth-primary-btn">
+            {isBusy ? "Sending code..." : "Send Verification Email"}
           </button>
         </form>
       )}
 
       {stage === "verify-code" && (
         <form onSubmit={handleVerifyCodeSubmit} style={{ display: "grid", gap: "1rem" }}>
-          <div>
-            <label
-              htmlFor="recovery-code"
+          <div className="auth-recipient-badge">
+            <span className="auth-kicker" style={{ marginBottom: 0 }}>
+              Verification Email Sent To
+            </span>
+            <span
               style={{
-                display: "block",
-                marginBottom: "0.35rem",
-                fontSize: "0.825rem",
-                fontWeight: 500,
-                color: "var(--base-300, #0a0a0a)",
+                fontSize: "0.875rem",
+                fontWeight: 600,
+                color: "var(--base-300)",
               }}
             >
+              {maskedEmail || email.trim()}
+            </span>
+          </div>
+
+          <div>
+            <label htmlFor="recovery-code" className="auth-label">
               Verification code
             </label>
             <input
+              ref={codeInputRef}
               id="recovery-code"
               type="text"
               inputMode="numeric"
               autoComplete="one-time-code"
+              maxLength={PASSWORD_RESET_POLICY.otpLength}
               required
+              aria-invalid={Boolean(activeError)}
+              aria-describedby={errorBannerId}
               value={code}
-              onChange={(e) => setCode(e.target.value)}
-              placeholder="6-digit code"
-              style={inputStyle}
+              onChange={(e) =>
+                setCode(
+                  e.target.value
+                    .replace(/\D/g, "")
+                    .slice(0, PASSWORD_RESET_POLICY.otpLength)
+                )
+              }
+              placeholder="••••••"
+              className="auth-input is-otp"
             />
           </div>
 
-          <button type="submit" disabled={isBusy} style={primaryButtonStyle}>
-            {isBusy ? "Verifying code..." : "Verify Code"}
+          <button type="submit" disabled={isBusy} className="auth-primary-btn">
+            {isBusy ? "Verifying..." : "Verify Code"}
           </button>
 
           <div
@@ -591,21 +626,24 @@ export default function ForgotPasswordFlow({
               justifyContent: "space-between",
               alignItems: "center",
               gap: "0.75rem",
+              flexWrap: "wrap",
             }}
           >
             <button
               type="button"
-              disabled={isBusy}
+              disabled={isBusy || resendSecondsLeft > 0}
               onClick={handleResendCode}
-              style={secondaryButtonStyle}
+              className="auth-secondary-btn"
             >
-              Resend code
+              {resendSecondsLeft > 0
+                ? `Resend code in ${resendSecondsLeft}s`
+                : "Resend code"}
             </button>
             <button
               type="button"
               disabled={isBusy}
               onClick={handleChangeEmail}
-              style={secondaryButtonStyle}
+              className="auth-secondary-btn"
             >
               Change email
             </button>
@@ -616,64 +654,120 @@ export default function ForgotPasswordFlow({
       {stage === "new-password" && (
         <form onSubmit={handleNewPasswordSubmit} style={{ display: "grid", gap: "1rem" }}>
           <div>
-            <label
-              htmlFor="recovery-new-password"
-              style={{
-                display: "block",
-                marginBottom: "0.35rem",
-                fontSize: "0.825rem",
-                fontWeight: 500,
-                color: "var(--base-300, #0a0a0a)",
-              }}
-            >
+            <label htmlFor="recovery-new-password" className="auth-label">
               New password
             </label>
-            <input
-              id="recovery-new-password"
-              type="password"
-              autoComplete="new-password"
-              required
-              minLength={PASSWORD_RESET_POLICY.minPasswordLength}
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              placeholder={`At least ${PASSWORD_RESET_POLICY.minPasswordLength} characters`}
-              style={inputStyle}
-            />
+            <div className="auth-input-wrap">
+              <input
+                ref={passwordInputRef}
+                id="recovery-new-password"
+                type={showPassword ? "text" : "password"}
+                autoComplete="new-password"
+                required
+                minLength={PASSWORD_RESET_POLICY.minPasswordLength}
+                aria-invalid={Boolean(activeError)}
+                aria-describedby="recovery-password-policy"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder={`Minimum ${PASSWORD_RESET_POLICY.minPasswordLength} characters`}
+                className="auth-input has-toggle"
+              />
+              <button
+                type="button"
+                aria-label={showPassword ? "Hide new password" : "Show new password"}
+                aria-pressed={showPassword}
+                onClick={() => setShowPassword((prev) => !prev)}
+                className="auth-eye-btn"
+              >
+                {showPassword ? "Hide" : "Show"}
+              </button>
+            </div>
           </div>
 
           <div>
-            <label
-              htmlFor="recovery-confirm-password"
-              style={{
-                display: "block",
-                marginBottom: "0.35rem",
-                fontSize: "0.825rem",
-                fontWeight: 500,
-                color: "var(--base-300, #0a0a0a)",
-              }}
-            >
+            <label htmlFor="recovery-confirm-password" className="auth-label">
               Confirm new password
             </label>
-            <input
-              id="recovery-confirm-password"
-              type="password"
-              autoComplete="new-password"
-              required
-              minLength={PASSWORD_RESET_POLICY.minPasswordLength}
-              value={confirmPassword}
-              onChange={(e) => setConfirmPassword(e.target.value)}
-              placeholder="Re-enter your new password"
-              style={inputStyle}
-            />
+            <div className="auth-input-wrap">
+              <input
+                id="recovery-confirm-password"
+                type={showConfirmPassword ? "text" : "password"}
+                autoComplete="new-password"
+                required
+                minLength={PASSWORD_RESET_POLICY.minPasswordLength}
+                aria-invalid={
+                  Boolean(activeError) ||
+                  (confirmPassword.length > 0 && !passwordPolicy.matchesConfirm)
+                }
+                aria-describedby="recovery-password-policy"
+                value={confirmPassword}
+                onChange={(e) => setConfirmPassword(e.target.value)}
+                placeholder="Re-enter your new password"
+                className="auth-input has-toggle"
+              />
+              <button
+                type="button"
+                aria-label={
+                  showConfirmPassword ? "Hide confirm password" : "Show confirm password"
+                }
+                aria-pressed={showConfirmPassword}
+                onClick={() => setShowConfirmPassword((prev) => !prev)}
+                className="auth-eye-btn"
+              >
+                {showConfirmPassword ? "Hide" : "Show"}
+              </button>
+            </div>
           </div>
+
+          <ul id="recovery-password-policy" className="auth-checklist">
+            <li
+              className={`auth-check-item ${
+                passwordPolicy.minLengthMet ? "is-pass" : ""
+              }`}
+            >
+              <span>{passwordPolicy.minLengthMet ? "✓" : "○"}</span>
+              <span>
+                At least {PASSWORD_RESET_POLICY.minPasswordLength} characters (
+                {password.length}/{PASSWORD_RESET_POLICY.minPasswordLength})
+              </span>
+            </li>
+            <li
+              className={`auth-check-item ${
+                passwordPolicy.matchesConfirm
+                  ? "is-pass"
+                  : confirmPassword.length > 0
+                    ? "is-fail"
+                    : ""
+              }`}
+            >
+              <span>
+                {passwordPolicy.matchesConfirm
+                  ? "✓"
+                  : confirmPassword.length > 0
+                    ? "✕"
+                    : "○"}
+              </span>
+              <span>
+                {confirmPassword.length > 0 && !passwordPolicy.matchesConfirm
+                  ? "Passwords do not match"
+                  : "Passwords match"}
+              </span>
+            </li>
+            {PASSWORD_RESET_POLICY.hibpCheckEnabled && (
+              <li className="auth-check-item">
+                <span>•</span>
+                <span>Checked against known breached passwords on submit</span>
+              </li>
+            )}
+          </ul>
 
           <label
             style={{
               display: "flex",
               alignItems: "center",
-              gap: "0.5rem",
+              gap: "0.55rem",
               fontSize: "0.825rem",
-              color: "var(--base-secondary-dark, #686560)",
+              color: "var(--base-secondary-dark)",
               cursor: "pointer",
             }}
           >
@@ -685,7 +779,7 @@ export default function ForgotPasswordFlow({
             Sign out of all other active devices
           </label>
 
-          <button type="submit" disabled={isBusy} style={primaryButtonStyle}>
+          <button type="submit" disabled={isBusy} className="auth-primary-btn">
             {isBusy ? "Updating password..." : "Reset Password & Sign In"}
           </button>
         </form>
@@ -695,33 +789,27 @@ export default function ForgotPasswordFlow({
         <form onSubmit={handleMfaSubmit} style={{ display: "grid", gap: "1rem" }}>
           {selectedMfa.strategy !== "passkey" && (
             <div>
-              <label
-                htmlFor="recovery-mfa-code"
-                style={{
-                  display: "block",
-                  marginBottom: "0.35rem",
-                  fontSize: "0.825rem",
-                  fontWeight: 500,
-                  color: "var(--base-300, #0a0a0a)",
-                }}
-              >
+              <label htmlFor="recovery-mfa-code" className="auth-label">
                 {MFA_LABELS[selectedMfa.strategy]}
               </label>
               <input
+                ref={mfaInputRef}
                 id="recovery-mfa-code"
                 type="text"
                 inputMode="numeric"
                 autoComplete="one-time-code"
                 required
+                aria-invalid={Boolean(activeError)}
+                aria-describedby={errorBannerId}
                 value={mfaCode}
                 onChange={(e) => setMfaCode(e.target.value)}
                 placeholder="Enter verification code"
-                style={inputStyle}
+                className="auth-input"
               />
             </div>
           )}
 
-          <button type="submit" disabled={isBusy} style={primaryButtonStyle}>
+          <button type="submit" disabled={isBusy} className="auth-primary-btn">
             {isBusy
               ? "Verifying..."
               : selectedMfa.strategy === "passkey"
@@ -742,7 +830,7 @@ export default function ForgotPasswordFlow({
                       clearFeedback();
                       void prepareSecondFactor(factor);
                     }}
-                    style={secondaryButtonStyle}
+                    className="auth-secondary-btn"
                   >
                     Use {MFA_LABELS[factor.strategy]}
                   </button>
@@ -754,7 +842,7 @@ export default function ForgotPasswordFlow({
 
       {stage === "protect-check" && (
         <div style={{ display: "grid", gap: "0.85rem" }}>
-          <p style={{ fontSize: "0.85rem", color: "var(--base-secondary-dark, #686560)" }}>
+          <p className="auth-subtitle">
             Clerk Protect flagged this recovery attempt for an interactive security check.
             Return to the Sign-In window or retry the security challenge.
           </p>
@@ -766,7 +854,7 @@ export default function ForgotPasswordFlow({
                 await resetSignInAttempt();
                 onProtectFallback();
               }}
-              style={primaryButtonStyle}
+              className="auth-primary-btn"
             >
               Open Security Challenge
             </button>
@@ -775,7 +863,7 @@ export default function ForgotPasswordFlow({
             type="button"
             disabled={isBusy}
             onClick={handleChangeEmail}
-            style={secondaryButtonStyle}
+            className="auth-secondary-btn"
           >
             Start recovery again
           </button>
@@ -784,9 +872,24 @@ export default function ForgotPasswordFlow({
 
       {stage === "complete" && (
         <div style={{ textAlign: "center", padding: "0.5rem 0" }}>
-          <p style={{ fontSize: "0.875rem", color: "var(--base-secondary-dark, #686560)" }}>
-            Redirecting to dashboard...
-          </p>
+          <div
+            style={{
+              width: 36,
+              height: 36,
+              borderRadius: "50%",
+              backgroundColor: "var(--accent-4)",
+              margin: "0 auto 0.75rem",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              fontWeight: 700,
+              fontSize: "1.1rem",
+              color: "var(--base-300)",
+            }}
+          >
+            ✓
+          </div>
+          <p className="auth-subtitle">Redirecting to dashboard...</p>
         </div>
       )}
 
@@ -803,7 +906,7 @@ export default function ForgotPasswordFlow({
             type="button"
             disabled={isBusy}
             onClick={handleBackToSignIn}
-            style={secondaryButtonStyle}
+            className="auth-secondary-btn"
           >
             Back to Sign In
           </button>
