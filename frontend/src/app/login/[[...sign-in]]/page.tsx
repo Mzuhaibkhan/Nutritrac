@@ -1,5 +1,5 @@
 "use client";
-import { Suspense, useEffect, useSyncExternalStore } from "react";
+import { Suspense, useEffect, useState, useSyncExternalStore } from "react";
 import { SignIn, SignUp, useUser } from "@clerk/nextjs";
 import Link from "next/link";
 import { useSearchParams, useRouter, usePathname } from "next/navigation";
@@ -119,6 +119,8 @@ function LoginContent() {
     () => false
   );
 
+  const [isFinalizingRecovery, setIsFinalizingRecovery] = useState(false);
+
   const isForgotPasswordRoute =
     pathname === CLERK_AUTH_ROUTES.forgotPassword ||
     pathname.startsWith(`${CLERK_AUTH_ROUTES.forgotPassword}/`) ||
@@ -129,10 +131,10 @@ function LoginContent() {
     : "sign-in";
 
   useEffect(() => {
-    if (isLoaded && isSignedIn) {
+    if (isLoaded && isSignedIn && !isFinalizingRecovery) {
       router.replace(redirect);
     }
-  }, [isLoaded, isSignedIn, redirect, router]);
+  }, [isLoaded, isSignedIn, isFinalizingRecovery, redirect, router]);
 
   const openForgotPassword = () => {
     router.push(buildLoginHref(CLERK_AUTH_ROUTES.forgotPassword, redirect));
@@ -146,7 +148,7 @@ function LoginContent() {
     router.push(buildLoginHref(`${CLERK_AUTH_ROUTES.signIn}/protect-check`, redirect));
   };
 
-  if (isLoaded && isSignedIn) {
+  if (isLoaded && isSignedIn && !isFinalizingRecovery) {
     return (
       <div className="auth-card" style={{ textAlign: "center", padding: "2.5rem 2rem" }}>
         <div
@@ -197,6 +199,7 @@ function LoginContent() {
         redirectUrl={redirect}
         onBackToSignIn={returnToSignIn}
         onProtectFallback={openProtectChallenge}
+        onFinalizingChange={setIsFinalizingRecovery}
       />
     );
   }
