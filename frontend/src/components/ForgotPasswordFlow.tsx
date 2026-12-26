@@ -6,27 +6,23 @@ import { useRouter } from "next/navigation";
 import {
   PASSWORD_RESET_MESSAGES,
   PASSWORD_RESET_POLICY,
-  mapClerkResetError,
   validatePasswordPolicy,
 } from "@/lib/authPolicy";
-
-type SignInResource = ReturnType<typeof useSignIn>["signIn"];
-type SecondFactor = SignInResource["supportedSecondFactors"][number];
-type MfaStrategy = SecondFactor["strategy"];
-
-type RecoveryStage =
-  | "request-email"
-  | "verify-code"
-  | "new-password"
-  | "mfa-challenge"
-  | "protect-check"
-  | "complete";
-
-interface ClerkErrorLike {
-  code?: string | null;
-  message?: string | null;
-  longMessage?: string | null;
-}
+import {
+  MFA_LABELS,
+  type RecoverySecondFactor,
+  type RecoveryStage,
+  formatClerkError,
+  getProgressStepIndex,
+  prepareMfaChallengeFactor,
+  requestRecoveryEmail,
+  resendRecoveryCode,
+  safeResetSignIn,
+  selectPreferredMfaFactor,
+  submitNewRecoveryPassword,
+  verifyMfaRecoveryCode,
+  verifyRecoveryCode,
+} from "@/lib/forgotPasswordMachine";
 
 interface ForgotPasswordFlowProps {
   redirectUrl: string;
@@ -40,50 +36,6 @@ const PROGRESS_STEPS = [
   { id: 2, code: "02", label: "Verify" },
   { id: 3, code: "03", label: "Reset" },
 ] as const;
-
-const MFA_PRIORITY: MfaStrategy[] = [
-  "email_code",
-  "totp",
-  "phone_code",
-  "backup_code",
-  "passkey",
-];
-
-const MFA_LABELS: Record<MfaStrategy, string> = {
-  email_code: "Email verification code",
-  email_link: "Email link verification",
-  phone_code: "SMS verification code",
-  totp: "Authenticator app code",
-  backup_code: "Backup code",
-  passkey: "Passkey",
-};
-
-function readLiveSignInStatus(signIn: SignInResource): SignInResource["status"] {
-  return signIn.status;
-}
-
-function formatClerkError(err: ClerkErrorLike | null | undefined): string {
-  if (!err) {
-    return mapClerkResetError(undefined, undefined);
-  }
-  return mapClerkResetError(err.code, err.longMessage ?? err.message);
-}
-
-function selectPreferredMfaFactor(
-  factors: SecondFactor[]
-): SecondFactor | null {
-  for (const strategy of MFA_PRIORITY) {
-    const match = factors.find((factor) => factor.strategy === strategy);
-    if (match) return match;
-  }
-  return factors[0] ?? null;
-}
-
-function getProgressStepIndex(stage: RecoveryStage): number {
-  if (stage === "request-email") return 1;
-  if (stage === "verify-code") return 2;
-  return 3;
-}
 
 export default function ForgotPasswordFlow({
   redirectUrl,
@@ -108,7 +60,7 @@ export default function ForgotPasswordFlow({
     PASSWORD_RESET_POLICY.signOutOfOtherSessionsDefault
   );
   const [mfaCode, setMfaCode] = useState("");
-  const [selectedMfa, setSelectedMfa] = useState<SecondFactor | null>(null);
+  const [selectedMfa, setSelectedMfa] = useState<RecoverySecondFactor | null>(null);
   const [resendSecondsLeft, setResendSecondsLeft] = useState(0);
   const [oauthFallbackNotice, setOauthFallbackNotice] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
@@ -173,11 +125,7 @@ export default function ForgotPasswordFlow({
 
   const resetSignInAttempt = async () => {
     if (!isClerkReady) return;
-    try {
-      await signIn.reset();
-    } catch {
-      // Ignore reset failures if Clerk client was not initialized
-    }
+    await safeResetSignIn(signIn);
   };
 
   const handleBackToSignIn = async () => {
@@ -222,23 +170,16 @@ export default function ForgotPasswordFlow({
     }
   };
 
-  const prepareSecondFactor = async (factor: SecondFactor) => {
+  const prepareSecondFactor = async (factor: RecoverySecondFactor) => {
     setSelectedMfa(factor);
     setMfaCode("");
-    if (factor.strategy === "email_code") {
-      const { error } = await signIn.mfa.sendEmailCode();
-      if (error) {
-        setLocalError(formatClerkError(error));
-        return false;
-      }
-      setStatusMessage("Sent a two-factor verification code to your email.");
-    } else if (factor.strategy === "phone_code") {
-      const { error } = await signIn.mfa.sendPhoneCode();
-      if (error) {
-        setLocalError(formatClerkError(error));
-        return false;
-      }
-      setStatusMessage("Sent a two-factor verification code to your phone.");
+    const result = await prepareMfaChallengeFactor(signIn, factor);
+    if (!result.ok) {
+      setLocalError(result.error ?? "Failed to start second-factor verification.");
+      return false;
+    }
+    if (result.statusMessage) {
+      setStatusMessage(result.statusMessage);
     }
     return true;
   };
@@ -283,55 +224,26 @@ export default function ForgotPasswordFlow({
       return;
     }
 
-    const trimmedEmail = email.trim();
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
-      setLocalError("Enter a valid email address.");
-      return;
-    }
-
     setIsSubmitting(true);
     try {
-      await resetSignInAttempt();
-
-      const createResult = await signIn.create({ identifier: trimmedEmail });
-      if (createResult.error) {
-        setLocalError(formatClerkError(createResult.error));
+      const result = await requestRecoveryEmail(signIn, email);
+      if (!result.ok) {
+        if (result.oauthOnlyFallback) {
+          setOauthFallbackNotice(true);
+        } else {
+          setLocalError(result.error);
+        }
         return;
       }
 
-      if (readLiveSignInStatus(signIn) === "needs_protect_check") {
+      if (result.nextStage === "protect-check") {
         setStage("protect-check");
         return;
       }
 
-      const resetFactor = signIn.supportedFirstFactors.find(
-        (factor) => factor.strategy === PASSWORD_RESET_POLICY.supportedStrategy
-      );
-      if (!resetFactor) {
-        await resetSignInAttempt();
-        setOauthFallbackNotice(true);
-        return;
-      }
-
-      const safeTarget =
-        "safeIdentifier" in resetFactor && resetFactor.safeIdentifier
-          ? resetFactor.safeIdentifier
-          : trimmedEmail;
-      setMaskedEmail(safeTarget);
-
-      const sendResult = await signIn.resetPasswordEmailCode.sendCode();
-      if (sendResult.error) {
-        setLocalError(formatClerkError(sendResult.error));
-        return;
-      }
-
-      if (readLiveSignInStatus(signIn) === "needs_protect_check") {
-        setStage("protect-check");
-        return;
-      }
-
+      setMaskedEmail(result.maskedEmail);
       setResendSecondsLeft(PASSWORD_RESET_POLICY.resendCooldownSeconds);
-      setStatusMessage(`Verification code sent to ${safeTarget}.`);
+      setStatusMessage(result.statusMessage);
       setStage("verify-code");
     } finally {
       setIsSubmitting(false);
@@ -343,21 +255,11 @@ export default function ForgotPasswordFlow({
     clearFeedback();
     if (!isClerkReady) return;
 
-    const trimmedCode = code.trim();
-    if (trimmedCode.length < PASSWORD_RESET_POLICY.otpLength) {
-      setLocalError(
-        `Enter the ${PASSWORD_RESET_POLICY.otpLength}-digit verification code sent to your email.`
-      );
-      return;
-    }
-
     setIsSubmitting(true);
     try {
-      const verifyResult = await signIn.resetPasswordEmailCode.verifyCode({
-        code: trimmedCode,
-      });
-      if (verifyResult.error) {
-        setLocalError(formatClerkError(verifyResult.error));
+      const result = await verifyRecoveryCode(signIn, code);
+      if (!result.ok) {
+        setLocalError(result.error);
         return;
       }
       await handleSignInStatusTransition();
@@ -372,16 +274,17 @@ export default function ForgotPasswordFlow({
 
     setIsSubmitting(true);
     try {
-      const sendResult = await signIn.resetPasswordEmailCode.sendCode();
-      if (sendResult.error) {
-        setLocalError(formatClerkError(sendResult.error));
+      const result = await resendRecoveryCode(
+        signIn,
+        maskedEmail || email.trim()
+      );
+      if (!result.ok) {
+        setLocalError(result.error);
         return;
       }
       setCode("");
       setResendSecondsLeft(PASSWORD_RESET_POLICY.resendCooldownSeconds);
-      setStatusMessage(
-        `A new verification code has been sent to ${maskedEmail || email.trim()}.`
-      );
+      setStatusMessage(result.statusMessage);
     } finally {
       setIsSubmitting(false);
     }
@@ -392,21 +295,16 @@ export default function ForgotPasswordFlow({
     clearFeedback();
     if (!isClerkReady) return;
 
-    if (!passwordPolicy.isValid) {
-      setLocalError(
-        passwordPolicy.errors[0] || "Check your new password and try again."
-      );
-      return;
-    }
-
     setIsSubmitting(true);
     try {
-      const submitResult = await signIn.resetPasswordEmailCode.submitPassword({
+      const result = await submitNewRecoveryPassword(
+        signIn,
         password,
-        signOutOfOtherSessions,
-      });
-      if (submitResult.error) {
-        setLocalError(formatClerkError(submitResult.error));
+        confirmPassword,
+        signOutOfOtherSessions
+      );
+      if (!result.ok) {
+        setLocalError(result.error);
         return;
       }
       await handleSignInStatusTransition();
@@ -415,48 +313,20 @@ export default function ForgotPasswordFlow({
     }
   };
 
-  const verifySelectedMfa = async (
-    strategy: MfaStrategy,
-    verificationCode: string
-  ): Promise<{ error: ClerkErrorLike | null }> => {
-    switch (strategy) {
-      case "email_code":
-        return signIn.mfa.verifyEmailCode({ code: verificationCode });
-      case "phone_code":
-        return signIn.mfa.verifyPhoneCode({ code: verificationCode });
-      case "totp":
-        return signIn.mfa.verifyTOTP({ code: verificationCode });
-      case "backup_code":
-        return signIn.mfa.verifyBackupCode({ code: verificationCode });
-      case "passkey":
-        return signIn.mfa.passkey();
-      case "email_link":
-        return {
-          error: {
-            code: null,
-            message:
-              "Email link second-factor verification is not supported in this dialog. Choose another verification method or return to Sign In.",
-          },
-        };
-    }
-  };
-
   const handleMfaSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     clearFeedback();
     if (!isClerkReady || !selectedMfa) return;
 
-    const trimmedMfaCode = mfaCode.trim();
-    if (selectedMfa.strategy !== "passkey" && !trimmedMfaCode) {
-      setLocalError("Enter your verification code to complete sign-in.");
-      return;
-    }
-
     setIsSubmitting(true);
     try {
-      const result = await verifySelectedMfa(selectedMfa.strategy, trimmedMfaCode);
-      if (result.error) {
-        setLocalError(formatClerkError(result.error));
+      const result = await verifyMfaRecoveryCode(
+        signIn,
+        selectedMfa.strategy,
+        mfaCode
+      );
+      if (!result.ok) {
+        setLocalError(result.error);
         return;
       }
       await handleSignInStatusTransition();
