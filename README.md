@@ -150,6 +150,7 @@ Nutritrac/
 │       ├── routes/
 │       │   ├── activities.py              # Activity CRUD and faceted MongoDB aggregations
 │       │   ├── analytics.py               # Nutrition, category spend, and daily-summary aggregations
+│       │   ├── auth_webhook.py            # Svix-verified Clerk webhook for session revocation
 │       │   ├── chat.py                    # NutriBot contextual coaching with 5-minute context cache
 │       │   ├── compare.py                 # Week / month / year period comparisons
 │       │   ├── food.py                    # Food log retrieval and deletion
@@ -172,10 +173,13 @@ Nutritrac/
     ├── public/                            # Static SVG assets
     └── src/
         ├── lib/
-        │   └── api.ts                     # Fetch helpers attaching Clerk Bearer session tokens
+        │   ├── api.ts                     # Fetch helpers attaching Clerk Bearer tokens (+ 401 retry)
+        │   ├── authPolicy.ts              # Auth routes, password reset policy, and error mapping
+        │   └── forgotPasswordMachine.ts   # Clerk email-verification password reset state machine
         ├── components/
         │   ├── AuthProvider.tsx           # Clerk user context wrapper
         │   ├── CookieBanner.tsx           # Cookie notice banner
+        │   ├── ForgotPasswordFlow.tsx     # Multi-step email verification & password reset UI
         │   ├── GoalForm.tsx               # Target settings and async polling 7-day meal plan UI
         │   ├── HeroSection.tsx            # Animated landing hero section
         │   ├── HomeAnimations.tsx         # Client-side GSAP ScrollTrigger animations
@@ -224,11 +228,12 @@ Nutritrac/
 
 ## Backend API Endpoints
 
-All `/api/*` endpoints except `/api/health` and `/api/strava/callback` require a valid Clerk `Authorization: Bearer <token>` header.
+All `/api/*` endpoints except `/api/health`, `/api/strava/callback`, and `/api/auth/clerk-webhook` (which verifies Svix HMAC signatures) require a valid Clerk `Authorization: Bearer <token>` header.
 
 | Module | Endpoints | Purpose |
 | :--- | :--- | :--- |
 | App Health | `GET /api/health`, `GET /healthz` | Flask DB connectivity check and Nginx readiness probe |
+| Auth Webhooks | `POST /api/auth/clerk-webhook` | Evict cached JWTs immediately on Clerk `session.revoked`/`ended`/`removed` events |
 | AI Meal Analysis | `POST /api/analyze`, `POST /api/analyze-image` | Extract nutrition from text or uploaded meal photos, compute ML score, save to `food_logs` |
 | Manual & Food Logs | `POST /api/food/manual`, `GET /api/logs`, `DELETE /api/logs/<log_id>` | Log meals without AI calls, filter logs by date or range, remove entries |
 | ML Scoring | `POST /api/predict` | Compute 0-100 health score, label, and advice from calories, cost, and category |
@@ -260,7 +265,7 @@ Indexes are defined in `backend/app/mongo_client.py` inside `_ensure_indexes()`.
 - Node.js 20+
 - Python 3.11+
 - MongoDB instance or MongoDB Atlas cluster
-- Clerk application (Publishable Key and Secret Key; optional PEM key or JWKS URL)
+- Clerk application (Publishable Key and Secret Key; Email + Password + `reset_password_email_code` enabled; optional PEM key, JWKS URL, and webhook secret)
 - At least one AI API key (`GEMINI_API_KEY`, `OPENAI_API_KEY`, or `GROK_API_KEY`) - optional; without one, the backend falls back to offline heuristics
 - Strava Developer application credentials - optional, required only for Strava workout sync
 
@@ -278,6 +283,11 @@ cp .env.example .env
 | `CLERK_SECRET_KEY` | Yes | Clerk Secret Key |
 | `CLERK_JWT_KEY` | Recommended | Clerk PEM Public Key for local offline RS256 JWT verification |
 | `CLERK_JWKS_URL` | Optional | Clerk JWKS endpoint (or `CLERK_FRONTEND_API`) for dynamic key lookup |
+| `CLERK_WEBHOOK_SIGNING_SECRET` | Optional | Clerk Dashboard Webhooks signing secret (`whsec_...`) for immediate session revocation |
+| `NEXT_PUBLIC_CLERK_SIGN_IN_URL` | No | In-app sign-in route (default: `/login`) |
+| `NEXT_PUBLIC_CLERK_SIGN_UP_URL` | No | In-app sign-up route (default: `/sign-up`) |
+| `NEXT_PUBLIC_CLERK_SIGN_IN_FALLBACK_REDIRECT_URL` | No | Default post-sign-in / post-reset redirect (default: `/dashboard`) |
+| `NEXT_PUBLIC_CLERK_SIGN_UP_FALLBACK_REDIRECT_URL` | No | Default post-sign-up redirect (default: `/dashboard`) |
 | `MONGODB_URI` | Yes | MongoDB connection string (`mongodb://localhost:27017` or Atlas SRV URI) |
 | `MONGODB_DB_NAME` | No | Database name (default: `nutritrack`) |
 | `MONGO_MAX_POOL_SIZE` | No | Max MongoDB connections per worker (default: `10`) |
@@ -327,6 +337,19 @@ npm run dev
 ```
 
 The Next.js frontend starts on `http://localhost:3000`.
+
+### 3. Auth & Password-Reset Verification
+
+Run automated unit/component tests, Clerk environment verification, and backend revocation tests:
+
+```bash
+cd frontend
+npm test
+npm run test:clerk-config
+
+cd ../backend
+python -m pytest -v tests/test_auth_revocation.py
+```
 
 ## Docker Deployment (Local)
 
