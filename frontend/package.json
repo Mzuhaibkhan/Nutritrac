@@ -6,7 +6,9 @@
     "dev": "next dev --webpack",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint"
+    "lint": "eslint",
+    "test": "node --import ./tests/test-hooks.mjs --test tests/forgotPasswordMachine.test.ts tests/forgotPasswordComponent.test.mjs tests/apiAuth.test.mjs",
+    "test:clerk-config": "node scripts/verify-clerk-auth-config.mjs"
   },
   "dependencies": {
     "@clerk/nextjs": "^7.9.22",
